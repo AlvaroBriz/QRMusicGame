@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Adivina la canción</title>
+<style>
+  :root{--fondo:#2b1650;--texto:#fff4d6;--boton:#ffcf33;--tinta:#2b1650}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;background:var(--fondo);color:var(--texto);font-family:system-ui,sans-serif;text-align:center}
+  main{max-width:420px;margin:0 auto;padding:calc(24px + env(safe-area-inset-top)) 20px 32px}
+  h1{font-size:2.2rem;margin:.4em 0}
+  button{display:block;width:100%;margin:12px 0;padding:18px;border:0;border-radius:999px;background:var(--boton);color:var(--tinta);font:700 1.15rem system-ui}
+  button.sec{background:none;color:var(--texto);border:2px solid var(--texto)}
+  section{display:none}
+  section.activa{display:block}
+  video{width:100%;aspect-ratio:1;object-fit:cover;border-radius:24px;background:#000}
+  .disco{width:220px;height:220px;margin:24px auto;border-radius:50%;background:repeating-radial-gradient(#111 0 4px,#222 5px 7px);border:8px solid var(--boton)}
+  .sonando .disco{animation:girar 2s linear infinite;border-top-color:var(--texto)}
+  @keyframes girar{to{transform:rotate(360deg)}}
+  @media (prefers-reduced-motion:reduce){.sonando .disco{animation:none}}
+  /* El reproductor existe siempre, pero fuera de la vista hasta que haga falta */
+  #caja{position:fixed;left:-9999px;top:0;width:340px}
+  #caja.tocar,#caja.revelada{position:static;width:100%;margin:12px 0}
+  #caja.tocar{filter:blur(11px)}
+</style>
+</head>
+<body>
+<main>
+  <section id="inicio" class="activa">
+    <h1>Adivina la canción</h1>
+    <p>Escanea la carta, gira el móvil y escucha.</p>
+    <button id="btnEmpezar">Escanear carta</button>
+    <button id="btnEjemplo" class="sec">Probar con el ejemplo</button>
+  </section>
+
+  <section id="escaner">
+    <h1>Apunta al QR</h1>
+    <video id="video" playsinline muted></video>
+    <button class="sec" id="btnCancelar">Cancelar</button>
+  </section>
+
+  <section id="girar">
+    <h1>Gira el móvil</h1>
+    <p>Ponlo boca abajo o en horizontal y sonará la canción.</p>
+    <div class="disco"></div>
+    <button id="btnSonar">Sonar sin girar</button>
+  </section>
+
+  <section id="juego">
+    <h1 id="estado">Cargando…</h1>
+    <div class="disco"></div>
+    <button id="btnRepetir">Repetir fragmento</button>
+    <button id="btnRevelar" class="sec">Ver solución</button>
+    <button id="btnSiguiente">Siguiente carta</button>
+  </section>
+
+  <div id="caja"><div id="spotify"></div></div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script>
+const INICIO = 0.35;      // punto de la canción (35%), solo si suena entera
+const DURACION = 30;      // segundos de fragmento
+
+const $ = id => document.getElementById(id);
+const video = $('video'), caja = $('caja');
+const lienzo = document.createElement('canvas');
+let api, controlador, flujo, escaneando = false;
+let fase = 'inicio', uri, saltado = false, sonando = false, temporizador, aviso;
+
+function ver(id){
+  fase = id;
+  document.querySelectorAll('section').forEach(s => s.classList.toggle('activa', s.id === id));
+}
+
+window.onSpotifyIframeApiReady = a => { api = a; if (uri) cargar(); };
+
+function cargar(){
+  if (!api) return;
+  if (controlador) { controlador.loadUri(uri); return; }
+  api.createController($('spotify'), {uri, width:'100%', height:152}, c => {
+    controlador = c;
+    c.addListener('playback_update', alActualizar);
+  });
+}
+
+function alActualizar(e){
+  const {isPaused, duration} = e.data;
+  if (fase !== 'juego' || isPaused) return;
+  if (!sonando) {
+    sonando = true;
+    clearTimeout(aviso);
+    caja.classList.remove('tocar');
+    $('juego').classList.add('sonando');
+    $('estado').textContent = '¿Qué canción es?';
+    temporizador = setTimeout(parar, DURACION * 1000);
+  }
+  // Más de 31 s significa canción completa: saltamos hacia el estribillo.
+  // Si es la muestra de 30 s, Spotify ya elige el fragmento.
+  if (!saltado && duration > 31000) {
+    saltado = true;
+    controlador.seek(Math.floor(duration * INICIO / 1000));
+  }
+}
+
+function parar(){
+  controlador?.pause();
+  $('juego').classList.remove('sonando');
+  $('estado').textContent = '¿La tienes?';
+}
+
+function reproducir(){
+  clearTimeout(temporizador); clearTimeout(aviso);
+  sonando = false; saltado = false;
+  caja.className = '';
+  ver('juego');
+  $('estado').textContent = 'Cargando…';
+  controlador?.restart();
+  controlador?.play();
+  // Si el navegador bloquea el autoplay, mostramos el reproductor desenfocado
+  aviso = setTimeout(() => {
+    caja.className = 'tocar';
+    $('estado').textContent = 'Toca el botón de play';
+  }, 3000);
+}
+
+function elegir(texto){
+  const m = texto.match(/(?:open\.spotify\.com\/(?:intl-[a-z]+\/)?track\/|spotify:track:)([A-Za-z0-9]{22})/);
+  if (!m) return false;
+  uri = 'spotify:track:' + m[1];
+  apagarCamara();
+  cargar();
+  ver('girar');
+  return true;
+}
+
+async function pedirSensores(){
+  // iOS exige pedir permiso desde un toque
+  try { await window.DeviceOrientationEvent?.requestPermission?.(); } catch {}
+}
+
+async function escanear(){
+  await pedirSensores();
+  controlador?.pause();
+  clearTimeout(temporizador); clearTimeout(aviso);
+  caja.className = '';
+  ver('escaner');
+  try {
+    flujo = await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
+    video.srcObject = flujo;
+    await video.play();
+    escaneando = true;
+    leer();
+  } catch {
+    alert('No se puede abrir la cámara. Abre la página por HTTPS y acepta el permiso.');
+    ver('inicio');
+  }
+}
+
+function leer(){
+  if (!escaneando) return;
+  if (video.videoWidth) {
+    lienzo.width = video.videoWidth; lienzo.height = video.videoHeight;
+    const g = lienzo.getContext('2d', {willReadFrequently:true});
+    g.drawImage(video, 0, 0);
+    const qr = jsQR(g.getImageData(0,0,lienzo.width,lienzo.height).data, lienzo.width, lienzo.height);
+    if (qr && elegir(qr.data)) return;
+  }
+  requestAnimationFrame(leer);
+}
+
+function apagarCamara(){
+  escaneando = false;
+  flujo?.getTracks().forEach(t => t.stop());
+}
+
+addEventListener('deviceorientation', e => {
+  if (fase !== 'girar' || e.beta === null) return;
+  const bocaAbajo = Math.abs(e.beta) > 145;
+  const horizontal = Math.abs(e.gamma) > 55 && Math.abs(e.beta) < 45;
+  if (bocaAbajo || horizontal) reproducir();
+});
+
+$('btnEmpezar').onclick = escanear;
+$('btnSiguiente').onclick = escanear;
+$('btnCancelar').onclick = () => { apagarCamara(); ver('inicio'); };
+$('btnEjemplo').onclick = async () => {
+  await pedirSensores();
+  elegir('https://open.spotify.com/track/7A9x0FNhqtss2ou8iZ47sD');
+};
+$('btnSonar').onclick = reproducir;
+$('btnRepetir').onclick = reproducir;
+$('btnRevelar').onclick = () => { clearTimeout(aviso); caja.className = 'revelada'; };
+</script>
+<script src="https://open.spotify.com/embed/iframe-api/v1" async></script>
+</body>
+</html>
